@@ -40,7 +40,7 @@ POKETWO_BOT_ID = 716390085896962058
 SPAWN_SEND_CONCURRENCY = 24
 INFERENCE_WORKERS = 16
 MODEL_PATH = "pokemon_halloween_int8.onnx"
-STUDENT_MODEL_PATH = "pokemon_thanksgiving.int8.onnx"
+STUDENT_MODEL_PATH = "pokemon_thanksgiving_int8.onnx"
 STUDENT_CLASS_PATH = "thanksgiving_class.json"
 MODEL_BASE_URL = "https://huggingface.co/veduxd/pokemon_model/resolve/main"
 IMG_SIZE = 224
@@ -216,7 +216,7 @@ class SpawnPredictor(commands.Cog):
         student_output_classes = session_output_classes(first_student_session)
 
         # class.json is name -> index for the main halloween model.
-        # thanksgiving_class.json is name -> index for pokemon_thanksgiving.int8.onnx.
+        # thanksgiving_class.json is name -> index for pokemon_thanksgiving_int8.onnx.
         self.idx_to_name = load_idx_to_name("class.json", main_output_classes)
         self.student_idx_to_name = load_idx_to_name(
             STUDENT_CLASS_PATH,
