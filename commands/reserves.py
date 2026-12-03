@@ -15,11 +15,11 @@ from functions import (
     has_server_permission,
     is_suspended,
     refresh_reserve_cache,
+    load_class_pokemon_names,
     resolve_alias,
 )
 
-with open("class.json", "r", encoding="utf-8") as f:
-    VALID_POKEMON = set(name.lower().strip() for name in json.load(f).keys())
+VALID_POKEMON = load_class_pokemon_names()
 
 with open("rare.json", "r", encoding="utf-8") as f:
     RARE_POKEMON = {name.lower().strip() for names in json.load(f).values() for name in names}

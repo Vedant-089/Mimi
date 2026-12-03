@@ -40,17 +40,25 @@ POKETWO_BOT_ID = 716390085896962058
 SPAWN_SEND_CONCURRENCY = 24
 INFERENCE_WORKERS = 16
 MODEL_PATH = "pokemon_halloween_int8.onnx"
+STUDENT_MODEL_PATH = "pokemon_student_int8.onnx"
+STUDENT_CLASS_PATH = "thanksgiving_class.json"
+MODEL_BASE_URL = "https://huggingface.co/veduxd/pokemon_model/resolve/main"
 IMG_SIZE = 224
 CONF_THRESHOLD = 0.30  # 30%
 RECOG_PATH = Path("recog.json")
 TYPE_CHANNELS_PATH = Path("type_channels.json")
-if not os.path.exists(MODEL_PATH):
-    print(f"Downloading {MODEL_PATH}...")
-    urllib.request.urlretrieve(
-        "https://huggingface.co/veduxd/pokemon_model/resolve/main/pokemon_halloween_int8.onnx",
-        MODEL_PATH
-    )
-    print(f"{MODEL_PATH} downloaded.")
+
+
+def ensure_model_file(path: str):
+    if os.path.exists(path):
+        return
+    print(f"Downloading {path}...")
+    urllib.request.urlretrieve(f"{MODEL_BASE_URL}/{path}", path)
+    print(f"{path} downloaded.")
+
+
+ensure_model_file(MODEL_PATH)
+ensure_model_file(STUDENT_MODEL_PATH)
 
 
 def preprocess_image(img: Image.Image):
@@ -103,7 +111,54 @@ def run_full_inference_from_pool(session_pool, img_bytes):
         session_pool.put(session)
 
 
-def create_onnx_session():
+def run_dual_inference_from_pools(session_pool, student_pool, img_bytes):
+    preprocess_start = time.perf_counter()
+    img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+    tensor_np = preprocess_image(img)
+    preprocess_ms = (time.perf_counter() - preprocess_start) * 1000
+
+    inference_start = time.perf_counter()
+    main_session = session_pool.get()
+    try:
+        main_probs = run_inference(main_session, tensor_np)
+    finally:
+        session_pool.put(main_session)
+
+    student_session = student_pool.get()
+    try:
+        student_probs = run_inference(student_session, tensor_np)
+    finally:
+        student_pool.put(student_session)
+    inference_ms = (time.perf_counter() - inference_start) * 1000
+
+    return main_probs, student_probs, preprocess_ms, inference_ms
+
+
+def load_idx_to_name(path: str):
+    with open(path, "r", encoding="utf-8") as file:
+        idx_map = json.load(file)
+    idx_to_name = [None] * len(idx_map)
+    for name, idx in idx_map.items():
+        idx_to_name[idx] = name
+    return idx_to_name
+
+
+def top_prediction(probs, idx_to_name):
+    top_idx = int(np.argmax(probs))
+    confidence = float(probs[top_idx])
+    name = idx_to_name[top_idx]
+    return name, confidence
+
+
+def choose_prediction(main_probs, student_probs, idx_to_name, student_idx_to_name):
+    main_name, main_conf = top_prediction(main_probs, idx_to_name)
+    student_name, student_conf = top_prediction(student_probs, student_idx_to_name)
+    if student_conf >= CONF_THRESHOLD and student_conf >= main_conf:
+        return student_name, student_conf
+    return main_name, main_conf
+
+
+def create_onnx_session(model_path: str):
     session_options = ort.SessionOptions()
     session_options.graph_optimization_level = (
         ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -111,7 +166,7 @@ def create_onnx_session():
     session_options.intra_op_num_threads = 1
     session_options.inter_op_num_threads = 1
     return ort.InferenceSession(
-        MODEL_PATH,
+        model_path,
         sess_options=session_options,
         providers=["CPUExecutionProvider"],
     )
@@ -130,20 +185,10 @@ class SpawnPredictor(commands.Cog):
 
         json_start = time.perf_counter()
 
-        # Load class.json
-        # Expected format: {"Pikachu": 0, "Charmander": 1, ...} (dict of
-        # name -> index). When exporting the new model, save it as:
-        #   class_to_idx = {name: idx for idx, name in enumerate(full_ds.classes)}
-        #   json.dump(class_to_idx, open("class.json", "w"))
-        # NOT as a plain list - a list will silently break this loading
-        # code (or crash on idx_map.items() since lists don't have that).
-        with open("class.json", "r") as f:
-            idx_map = json.load(f)
-
-        self.idx_to_name = [None] * len(idx_map)
-
-        for name, idx in idx_map.items():
-            self.idx_to_name[idx] = name
+        # class.json is name -> index for the main halloween model.
+        # thanksgiving_class.json is name -> index for pokemon_student_int8.
+        self.idx_to_name = load_idx_to_name("class.json")
+        self.student_idx_to_name = load_idx_to_name(STUDENT_CLASS_PATH)
 
         # Load typing.json
         with open("typing.json", "r", encoding="utf-8") as f:
@@ -228,8 +273,10 @@ class SpawnPredictor(commands.Cog):
         # incense bursts actually run in parallel without starving the
         # event loop (HTTP, gateway, commands).
         self.session_pool = queue.SimpleQueue()
+        self.student_session_pool = queue.SimpleQueue()
         for _ in range(INFERENCE_WORKERS):
-            self.session_pool.put(create_onnx_session())
+            self.session_pool.put(create_onnx_session(MODEL_PATH))
+            self.student_session_pool.put(create_onnx_session(STUDENT_MODEL_PATH))
 
         self.inference_executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=INFERENCE_WORKERS,
@@ -238,8 +285,8 @@ class SpawnPredictor(commands.Cog):
         self._spawn_send_semaphore = asyncio.Semaphore(SPAWN_SEND_CONCURRENCY)
 
         print(
-            f"ONNX model loaded ({INFERENCE_WORKERS} parallel sessions, "
-            "1 CPU thread each)."
+            f"ONNX models loaded ({MODEL_PATH} + {STUDENT_MODEL_PATH}, "
+            f"{INFERENCE_WORKERS} parallel sessions each, 1 CPU thread each)."
         )
 
         # family=AF_INET avoids a very common failure mode: aiohttp (no
@@ -551,24 +598,23 @@ class SpawnPredictor(commands.Cog):
 
             loop = asyncio.get_event_loop()
 
-            probs, _preprocess_ms, _inference_ms = await loop.run_in_executor(
-                self.inference_executor,
-                functools.partial(
-                    run_full_inference_from_pool,
-                    self.session_pool,
-                    img_bytes
+            main_probs, student_probs, _preprocess_ms, _inference_ms = (
+                await loop.run_in_executor(
+                    self.inference_executor,
+                    functools.partial(
+                        run_dual_inference_from_pools,
+                        self.session_pool,
+                        self.student_session_pool,
+                        img_bytes,
+                    ),
                 )
             )
-
-            top_idx = int(
-                np.argmax(probs)
+            name, confidence = choose_prediction(
+                main_probs,
+                student_probs,
+                self.idx_to_name,
+                self.student_idx_to_name,
             )
-
-            confidence = float(
-                probs[top_idx]
-            )
-
-            name = self.idx_to_name[top_idx]
 
             return (
                 name,
@@ -687,24 +733,23 @@ class SpawnPredictor(commands.Cog):
             # together so none of it blocks the event loop.
             loop = asyncio.get_event_loop()
 
-            probs, preprocess_ms, inference_ms = await loop.run_in_executor(
-                self.inference_executor,
-                functools.partial(
-                    run_full_inference_from_pool,
-                    self.session_pool,
-                    img_bytes
+            main_probs, student_probs, preprocess_ms, inference_ms = (
+                await loop.run_in_executor(
+                    self.inference_executor,
+                    functools.partial(
+                        run_dual_inference_from_pools,
+                        self.session_pool,
+                        self.student_session_pool,
+                        img_bytes,
+                    ),
                 )
             )
-
-            top_idx = int(
-                np.argmax(probs)
+            name, confidence = choose_prediction(
+                main_probs,
+                student_probs,
+                self.idx_to_name,
+                self.student_idx_to_name,
             )
-
-            confidence = float(
-                probs[top_idx]
-            )
-
-            name = self.idx_to_name[top_idx]
             display_name = name[:1].upper() + name[1:]
 
             if confidence < CONF_THRESHOLD:

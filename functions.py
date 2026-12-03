@@ -595,15 +595,29 @@ def resolve_alias(name: str) -> str:
     return ALIAS_MAPPING.get(cleaned, cleaned)
 
 
+CLASS_JSON_PATHS = ("class.json", "thanksgiving_class.json")
+
+
+def load_class_pokemon_names() -> set[str]:
+    names = set()
+    for path in CLASS_JSON_PATHS:
+        try:
+            with open(path, "r", encoding="utf-8") as file:
+                data = json.load(file)
+        except (FileNotFoundError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict):
+            names.update(str(name).lower().strip() for name in data.keys() if str(name).strip())
+        elif isinstance(data, list):
+            names.update(str(name).lower().strip() for name in data if str(name).strip())
+    return names
+
+
 def get_valid_pokemon_names() -> set[str]:
     global _valid_pokemon_names
     if _valid_pokemon_names is not None:
         return _valid_pokemon_names
-    try:
-        with open("class.json", "r", encoding="utf-8") as file:
-            names = {str(name).lower().strip() for name in json.load(file).keys()}
-    except (FileNotFoundError, json.JSONDecodeError):
-        names = set()
+    names = load_class_pokemon_names()
     names.update(ALIAS_MAPPING.keys())
     names.update(ALIAS_MAPPING.values())
     _valid_pokemon_names = {name for name in names if name}
@@ -839,8 +853,7 @@ def get_default_category_defs():
     if _default_category_defs is not None:
         return _default_category_defs
 
-    with open("class.json", "r", encoding="utf-8") as file:
-        valid_pokemon = {name.lower().strip() for name in json.load(file).keys()}
+    valid_pokemon = load_class_pokemon_names()
 
     with open("eeveelutions_paradox.json", "r", encoding="utf-8") as file:
         eevee_data = json.load(file)

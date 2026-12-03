@@ -1,11 +1,16 @@
 import json
 import logging
-from pathlib import Path
 
 import discord
 from discord.ext import commands
 
-from functions import ensure_ping_tables, is_suspended, refresh_hunt_cache, resolve_alias
+from functions import (
+    ensure_ping_tables,
+    is_suspended,
+    load_class_pokemon_names,
+    refresh_hunt_cache,
+    resolve_alias,
+)
 
 with open("forms.json", "r", encoding="utf-8") as f:
     FORMS_BY_BASE = {
@@ -27,23 +32,15 @@ log = logging.getLogger("ShinyHunt")
 # CONFIG
 # ---------------------------------------------------------------------------
 
-JSON_PATH = Path("class.json")  # valid Pokémon names
-
 # ---------------------------------------------------------------------------
 # UTILS
 # ---------------------------------------------------------------------------
 
 def load_valid_pokemon():
-    """Return a cached, case‑insensitive Pokémon whitelist."""
-    try:
-        with JSON_PATH.open("r", encoding="utf-8") as f:
-            data = json.load(f)
-        pokemon_set = {name.lower().strip() for name in data}
-        log.info("Loaded %d Pokémon names from class.json", len(pokemon_set))
-        return pokemon_set
-    except FileNotFoundError:
-        log.warning("class.json missing – accepting no Pokémon names.")
-        return set()
+    """Return a cached, case-insensitive Pokémon whitelist from both class files."""
+    pokemon_set = load_class_pokemon_names()
+    log.info("Loaded %d Pokémon names from class.json and thanksgiving_class.json", len(pokemon_set))
+    return pokemon_set
 
 
 VALID_POKEMON = load_valid_pokemon()

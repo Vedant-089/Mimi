@@ -168,7 +168,8 @@
     "alolan rattata"
   ],
   "raticate": [
-    "alolan raticate"
+    "alolan raticate",
+    "clockwork alolan raticate"
   ],
   "sandshrew": [
     "alolan sandshrew"
@@ -198,7 +199,8 @@
     "alolan golem"
   ],
   "grimer": [
-    "alolan grimer"
+    "alolan grimer",
+    "pottery alolan grimer"
   ],
   "muk": [
     "alolan muk"
@@ -427,5 +429,14 @@
   ],
   "marshadow": [
     "zenith marshadow"
+  ],
+  "kartana": [
+    "origami kartana"
+  ],
+  "phantump": [
+    "woodworking phantump"
+  ],
+  "spinarak": [
+    "knitting spinarak ft. pincurchin"
   ]
 }
