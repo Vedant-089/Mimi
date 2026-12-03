@@ -40,7 +40,7 @@ POKETWO_BOT_ID = 716390085896962058
 SPAWN_SEND_CONCURRENCY = 24
 INFERENCE_WORKERS = 16
 MODEL_PATH = "pokemon_halloween_int8.onnx"
-STUDENT_MODEL_PATH = "pokemon_student_int8.onnx"
+STUDENT_MODEL_PATH = "pokemon_thanksgiving.int8.onnx"
 STUDENT_CLASS_PATH = "thanksgiving_class.json"
 MODEL_BASE_URL = "https://huggingface.co/veduxd/pokemon_model/resolve/main"
 IMG_SIZE = 224
@@ -134,28 +134,53 @@ def run_dual_inference_from_pools(session_pool, student_pool, img_bytes):
     return main_probs, student_probs, preprocess_ms, inference_ms
 
 
-def load_idx_to_name(path: str):
+def load_idx_to_name(path: str, output_size: int = 0):
     with open(path, "r", encoding="utf-8") as file:
         idx_map = json.load(file)
-    idx_to_name = [None] * len(idx_map)
+    max_idx = max((int(idx) for idx in idx_map.values()), default=-1)
+    size = max(max_idx + 1, int(output_size) if output_size else 0, len(idx_map))
+    idx_to_name = [None] * size
     for name, idx in idx_map.items():
-        idx_to_name[idx] = name
+        mapped_idx = int(idx)
+        if mapped_idx >= len(idx_to_name):
+            idx_to_name.extend([None] * (mapped_idx + 1 - len(idx_to_name)))
+        idx_to_name[mapped_idx] = name
     return idx_to_name
+
+
+def session_output_classes(session) -> int:
+    shape = session.get_outputs()[0].shape
+    if not shape:
+        return 0
+    try:
+        return int(shape[-1])
+    except (TypeError, ValueError):
+        return 0
 
 
 def top_prediction(probs, idx_to_name):
     top_idx = int(np.argmax(probs))
     confidence = float(probs[top_idx])
+    if top_idx < 0 or top_idx >= len(idx_to_name):
+        return None, 0.0
     name = idx_to_name[top_idx]
+    if not name:
+        return None, 0.0
     return name, confidence
 
 
 def choose_prediction(main_probs, student_probs, idx_to_name, student_idx_to_name):
     main_name, main_conf = top_prediction(main_probs, idx_to_name)
     student_name, student_conf = top_prediction(student_probs, student_idx_to_name)
-    if student_conf >= CONF_THRESHOLD and student_conf >= main_conf:
+    if (
+        student_name
+        and student_conf >= CONF_THRESHOLD
+        and (main_name is None or student_conf >= main_conf)
+    ):
         return student_name, student_conf
-    return main_name, main_conf
+    if main_name:
+        return main_name, main_conf
+    return student_name, student_conf
 
 
 def create_onnx_session(model_path: str):
@@ -185,10 +210,25 @@ class SpawnPredictor(commands.Cog):
 
         json_start = time.perf_counter()
 
+        first_main_session = create_onnx_session(MODEL_PATH)
+        first_student_session = create_onnx_session(STUDENT_MODEL_PATH)
+        main_output_classes = session_output_classes(first_main_session)
+        student_output_classes = session_output_classes(first_student_session)
+
         # class.json is name -> index for the main halloween model.
-        # thanksgiving_class.json is name -> index for pokemon_student_int8.
-        self.idx_to_name = load_idx_to_name("class.json")
-        self.student_idx_to_name = load_idx_to_name(STUDENT_CLASS_PATH)
+        # thanksgiving_class.json is name -> index for pokemon_thanksgiving.int8.onnx.
+        self.idx_to_name = load_idx_to_name("class.json", main_output_classes)
+        self.student_idx_to_name = load_idx_to_name(
+            STUDENT_CLASS_PATH,
+            student_output_classes,
+        )
+        student_named = sum(1 for name in self.student_idx_to_name if name)
+        if student_output_classes and student_named < student_output_classes:
+            print(
+                f"⚠️ {STUDENT_CLASS_PATH} maps {student_named} names but "
+                f"{STUDENT_MODEL_PATH} outputs {student_output_classes} classes. "
+                "Unmapped thanksgiving predictions will fall back to the halloween model."
+            )
 
         # Load typing.json
         with open("typing.json", "r", encoding="utf-8") as f:
@@ -274,7 +314,9 @@ class SpawnPredictor(commands.Cog):
         # event loop (HTTP, gateway, commands).
         self.session_pool = queue.SimpleQueue()
         self.student_session_pool = queue.SimpleQueue()
-        for _ in range(INFERENCE_WORKERS):
+        self.session_pool.put(first_main_session)
+        self.student_session_pool.put(first_student_session)
+        for _ in range(INFERENCE_WORKERS - 1):
             self.session_pool.put(create_onnx_session(MODEL_PATH))
             self.student_session_pool.put(create_onnx_session(STUDENT_MODEL_PATH))
 
@@ -750,6 +792,8 @@ class SpawnPredictor(commands.Cog):
                 self.idx_to_name,
                 self.student_idx_to_name,
             )
+            if not name:
+                return
             display_name = name[:1].upper() + name[1:]
 
             if confidence < CONF_THRESHOLD:
