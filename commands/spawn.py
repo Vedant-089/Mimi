@@ -39,7 +39,7 @@ POKETWO_BOT_ID = 716390085896962058
 # do not enqueue all 400 POSTs ahead of m!ev / other commands.
 SPAWN_SEND_CONCURRENCY = 24
 INFERENCE_WORKERS = 16
-MODEL_PATH = "pokemon_halloween_int8.onnx"
+MODEL_PATH = "pokemon_event_int8.onnx"
 MODEL_BASE_URL = "https://huggingface.co/veduxd/pokemon_model/resolve/main"
 IMG_SIZE = 224
 CONF_THRESHOLD = 0.30  # 30%
