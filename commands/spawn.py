@@ -49,12 +49,60 @@ RECOG_PATH = Path("recog.json")
 TYPE_CHANNELS_PATH = Path("type_channels.json")
 
 
-def ensure_model_file(path: str):
-    if os.path.exists(path):
-        return
+MIN_ONNX_BYTES = 1_000_000
+
+
+def is_onnx_file(path: str) -> bool:
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return False
+    if size < MIN_ONNX_BYTES:
+        return False
+    with open(path, "rb") as file:
+        head = file.read(64)
+    if not head or head[:1] in (b"<", b"{") or head.startswith(b"version https://git-lfs"):
+        return False
+    return True
+
+
+def download_model_file(path: str):
+    url = f"{MODEL_BASE_URL}/{path}?download=true"
     print(f"Downloading {path}...")
-    urllib.request.urlretrieve(f"{MODEL_BASE_URL}/{path}", path)
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": "MimiBot/1.0"},
+    )
+    tmp_path = f"{path}.part"
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response, open(
+            tmp_path, "wb"
+        ) as out:
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+    if not is_onnx_file(path):
+        raise RuntimeError(
+            f"Downloaded {path} is not a valid ONNX file "
+            f"({os.path.getsize(path) if os.path.exists(path) else 0} bytes). "
+            f"Check {url}"
+        )
     print(f"{path} downloaded.")
+
+
+def ensure_model_file(path: str):
+    if is_onnx_file(path):
+        return
+    if os.path.exists(path):
+        print(f"Replacing invalid {path} ({os.path.getsize(path)} bytes)...")
+        os.remove(path)
+    download_model_file(path)
 
 
 ensure_model_file(MODEL_PATH)
