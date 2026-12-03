@@ -50,6 +50,10 @@ TYPE_CHANNELS_PATH = Path("type_channels.json")
 
 
 MIN_ONNX_BYTES = 1_000_000
+EXPECTED_ONNX_SIZES = {
+    MODEL_PATH: 10_977_025,
+    STUDENT_MODEL_PATH: 9_324_617,
+}
 
 
 def is_onnx_file(path: str) -> bool:
@@ -57,11 +61,16 @@ def is_onnx_file(path: str) -> bool:
         size = os.path.getsize(path)
     except OSError:
         return False
+    expected = EXPECTED_ONNX_SIZES.get(os.path.basename(path))
+    if expected is not None and size != expected:
+        return False
     if size < MIN_ONNX_BYTES:
         return False
     with open(path, "rb") as file:
         head = file.read(64)
-    if not head or head[:1] in (b"<", b"{") or head.startswith(b"version https://git-lfs"):
+    if b"onnx" not in head:
+        return False
+    if head[:1] in (b"<", b"{") or head.startswith(b"version https://git-lfs"):
         return False
     return True
 
@@ -90,10 +99,11 @@ def download_model_file(path: str):
     if not is_onnx_file(path):
         raise RuntimeError(
             f"Downloaded {path} is not a valid ONNX file "
-            f"({os.path.getsize(path) if os.path.exists(path) else 0} bytes). "
+            f"({os.path.getsize(path) if os.path.exists(path) else 0} bytes, "
+            f"expected {EXPECTED_ONNX_SIZES.get(os.path.basename(path), MIN_ONNX_BYTES)}). "
             f"Check {url}"
         )
-    print(f"{path} downloaded.")
+    print(f"{path} downloaded ({os.path.getsize(path)} bytes).")
 
 
 def ensure_model_file(path: str):
@@ -172,11 +182,13 @@ def run_dual_inference_from_pools(session_pool, student_pool, img_bytes):
     finally:
         session_pool.put(main_session)
 
-    student_session = student_pool.get()
-    try:
-        student_probs = run_inference(student_session, tensor_np)
-    finally:
-        student_pool.put(student_session)
+    student_probs = None
+    if student_pool is not None:
+        student_session = student_pool.get()
+        try:
+            student_probs = run_inference(student_session, tensor_np)
+        finally:
+            student_pool.put(student_session)
     inference_ms = (time.perf_counter() - inference_start) * 1000
 
     return main_probs, student_probs, preprocess_ms, inference_ms
@@ -219,6 +231,8 @@ def top_prediction(probs, idx_to_name):
 
 def choose_prediction(main_probs, student_probs, idx_to_name, student_idx_to_name):
     main_name, main_conf = top_prediction(main_probs, idx_to_name)
+    if student_probs is None:
+        return main_name, main_conf
     student_name, student_conf = top_prediction(student_probs, student_idx_to_name)
     if (
         student_name
