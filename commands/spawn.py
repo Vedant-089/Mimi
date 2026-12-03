@@ -40,8 +40,6 @@ POKETWO_BOT_ID = 716390085896962058
 SPAWN_SEND_CONCURRENCY = 24
 INFERENCE_WORKERS = 16
 MODEL_PATH = "pokemon_halloween_int8.onnx"
-STUDENT_MODEL_PATH = "pokemon_thanksgiving_int8.onnx"
-STUDENT_CLASS_PATH = "thanksgiving_class.json"
 MODEL_BASE_URL = "https://huggingface.co/veduxd/pokemon_model/resolve/main"
 IMG_SIZE = 224
 CONF_THRESHOLD = 0.30  # 30%
@@ -49,74 +47,15 @@ RECOG_PATH = Path("recog.json")
 TYPE_CHANNELS_PATH = Path("type_channels.json")
 
 
-MIN_ONNX_BYTES = 1_000_000
-EXPECTED_ONNX_SIZES = {
-    MODEL_PATH: 10_977_025,
-    STUDENT_MODEL_PATH: 9_324_617,
-}
-
-
-def is_onnx_file(path: str) -> bool:
-    try:
-        size = os.path.getsize(path)
-    except OSError:
-        return False
-    expected = EXPECTED_ONNX_SIZES.get(os.path.basename(path))
-    if expected is not None and size != expected:
-        return False
-    if size < MIN_ONNX_BYTES:
-        return False
-    with open(path, "rb") as file:
-        head = file.read(64)
-    if b"onnx" not in head:
-        return False
-    if head[:1] in (b"<", b"{") or head.startswith(b"version https://git-lfs"):
-        return False
-    return True
-
-
-def download_model_file(path: str):
-    url = f"{MODEL_BASE_URL}/{path}?download=true"
-    print(f"Downloading {path}...")
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": "MimiBot/1.0"},
-    )
-    tmp_path = f"{path}.part"
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response, open(
-            tmp_path, "wb"
-        ) as out:
-            while True:
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
-                out.write(chunk)
-        os.replace(tmp_path, path)
-    finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-    if not is_onnx_file(path):
-        raise RuntimeError(
-            f"Downloaded {path} is not a valid ONNX file "
-            f"({os.path.getsize(path) if os.path.exists(path) else 0} bytes, "
-            f"expected {EXPECTED_ONNX_SIZES.get(os.path.basename(path), MIN_ONNX_BYTES)}). "
-            f"Check {url}"
-        )
-    print(f"{path} downloaded ({os.path.getsize(path)} bytes).")
-
-
 def ensure_model_file(path: str):
-    if is_onnx_file(path):
-        return
     if os.path.exists(path):
-        print(f"Replacing invalid {path} ({os.path.getsize(path)} bytes)...")
-        os.remove(path)
-    download_model_file(path)
+        return
+    print(f"Downloading {path}...")
+    urllib.request.urlretrieve(f"{MODEL_BASE_URL}/{path}", path)
+    print(f"{path} downloaded.")
 
 
 ensure_model_file(MODEL_PATH)
-ensure_model_file(STUDENT_MODEL_PATH)
 
 
 def preprocess_image(img: Image.Image):
@@ -169,80 +108,13 @@ def run_full_inference_from_pool(session_pool, img_bytes):
         session_pool.put(session)
 
 
-def run_dual_inference_from_pools(session_pool, student_pool, img_bytes):
-    preprocess_start = time.perf_counter()
-    img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
-    tensor_np = preprocess_image(img)
-    preprocess_ms = (time.perf_counter() - preprocess_start) * 1000
-
-    inference_start = time.perf_counter()
-    main_session = session_pool.get()
-    try:
-        main_probs = run_inference(main_session, tensor_np)
-    finally:
-        session_pool.put(main_session)
-
-    student_probs = None
-    if student_pool is not None:
-        student_session = student_pool.get()
-        try:
-            student_probs = run_inference(student_session, tensor_np)
-        finally:
-            student_pool.put(student_session)
-    inference_ms = (time.perf_counter() - inference_start) * 1000
-
-    return main_probs, student_probs, preprocess_ms, inference_ms
-
-
-def load_idx_to_name(path: str, output_size: int = 0):
-    with open(path, "r", encoding="utf-8") as file:
+def load_idx_to_name():
+    with open("class.json", "r", encoding="utf-8") as file:
         idx_map = json.load(file)
-    max_idx = max((int(idx) for idx in idx_map.values()), default=-1)
-    size = max(max_idx + 1, int(output_size) if output_size else 0, len(idx_map))
-    idx_to_name = [None] * size
+    idx_to_name = [None] * len(idx_map)
     for name, idx in idx_map.items():
-        mapped_idx = int(idx)
-        if mapped_idx >= len(idx_to_name):
-            idx_to_name.extend([None] * (mapped_idx + 1 - len(idx_to_name)))
-        idx_to_name[mapped_idx] = name
+        idx_to_name[idx] = name
     return idx_to_name
-
-
-def session_output_classes(session) -> int:
-    shape = session.get_outputs()[0].shape
-    if not shape:
-        return 0
-    try:
-        return int(shape[-1])
-    except (TypeError, ValueError):
-        return 0
-
-
-def top_prediction(probs, idx_to_name):
-    top_idx = int(np.argmax(probs))
-    confidence = float(probs[top_idx])
-    if top_idx < 0 or top_idx >= len(idx_to_name):
-        return None, 0.0
-    name = idx_to_name[top_idx]
-    if not name:
-        return None, 0.0
-    return name, confidence
-
-
-def choose_prediction(main_probs, student_probs, idx_to_name, student_idx_to_name):
-    main_name, main_conf = top_prediction(main_probs, idx_to_name)
-    if student_probs is None:
-        return main_name, main_conf
-    student_name, student_conf = top_prediction(student_probs, student_idx_to_name)
-    if (
-        student_name
-        and student_conf >= CONF_THRESHOLD
-        and (main_name is None or student_conf >= main_conf)
-    ):
-        return student_name, student_conf
-    if main_name:
-        return main_name, main_conf
-    return student_name, student_conf
 
 
 def create_onnx_session(model_path: str):
@@ -272,25 +144,8 @@ class SpawnPredictor(commands.Cog):
 
         json_start = time.perf_counter()
 
-        first_main_session = create_onnx_session(MODEL_PATH)
-        first_student_session = create_onnx_session(STUDENT_MODEL_PATH)
-        main_output_classes = session_output_classes(first_main_session)
-        student_output_classes = session_output_classes(first_student_session)
-
-        # class.json is name -> index for the main halloween model.
-        # thanksgiving_class.json is name -> index for pokemon_thanksgiving_int8.onnx.
-        self.idx_to_name = load_idx_to_name("class.json", main_output_classes)
-        self.student_idx_to_name = load_idx_to_name(
-            STUDENT_CLASS_PATH,
-            student_output_classes,
-        )
-        student_named = sum(1 for name in self.student_idx_to_name if name)
-        if student_output_classes and student_named < student_output_classes:
-            print(
-                f"⚠️ {STUDENT_CLASS_PATH} maps {student_named} names but "
-                f"{STUDENT_MODEL_PATH} outputs {student_output_classes} classes. "
-                "Unmapped thanksgiving predictions will fall back to the halloween model."
-            )
+        first_session = create_onnx_session(MODEL_PATH)
+        self.idx_to_name = load_idx_to_name()
 
         # Load typing.json
         with open("typing.json", "r", encoding="utf-8") as f:
@@ -375,12 +230,9 @@ class SpawnPredictor(commands.Cog):
         # incense bursts actually run in parallel without starving the
         # event loop (HTTP, gateway, commands).
         self.session_pool = queue.SimpleQueue()
-        self.student_session_pool = queue.SimpleQueue()
-        self.session_pool.put(first_main_session)
-        self.student_session_pool.put(first_student_session)
+        self.session_pool.put(first_session)
         for _ in range(INFERENCE_WORKERS - 1):
             self.session_pool.put(create_onnx_session(MODEL_PATH))
-            self.student_session_pool.put(create_onnx_session(STUDENT_MODEL_PATH))
 
         self.inference_executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=INFERENCE_WORKERS,
@@ -389,8 +241,8 @@ class SpawnPredictor(commands.Cog):
         self._spawn_send_semaphore = asyncio.Semaphore(SPAWN_SEND_CONCURRENCY)
 
         print(
-            f"ONNX models loaded ({MODEL_PATH} + {STUDENT_MODEL_PATH}, "
-            f"{INFERENCE_WORKERS} parallel sessions each, 1 CPU thread each)."
+            f"ONNX model loaded ({MODEL_PATH}, "
+            f"{INFERENCE_WORKERS} parallel sessions, 1 CPU thread each)."
         )
 
         # family=AF_INET avoids a very common failure mode: aiohttp (no
@@ -702,23 +554,19 @@ class SpawnPredictor(commands.Cog):
 
             loop = asyncio.get_event_loop()
 
-            main_probs, student_probs, _preprocess_ms, _inference_ms = (
+            probs, _preprocess_ms, _inference_ms = (
                 await loop.run_in_executor(
                     self.inference_executor,
                     functools.partial(
-                        run_dual_inference_from_pools,
+                        run_full_inference_from_pool,
                         self.session_pool,
-                        self.student_session_pool,
                         img_bytes,
                     ),
                 )
             )
-            name, confidence = choose_prediction(
-                main_probs,
-                student_probs,
-                self.idx_to_name,
-                self.student_idx_to_name,
-            )
+            top_idx = int(np.argmax(probs))
+            name = self.idx_to_name[top_idx]
+            confidence = float(probs[top_idx])
 
             return (
                 name,
@@ -837,23 +685,19 @@ class SpawnPredictor(commands.Cog):
             # together so none of it blocks the event loop.
             loop = asyncio.get_event_loop()
 
-            main_probs, student_probs, preprocess_ms, inference_ms = (
+            probs, preprocess_ms, inference_ms = (
                 await loop.run_in_executor(
                     self.inference_executor,
                     functools.partial(
-                        run_dual_inference_from_pools,
+                        run_full_inference_from_pool,
                         self.session_pool,
-                        self.student_session_pool,
                         img_bytes,
                     ),
                 )
             )
-            name, confidence = choose_prediction(
-                main_probs,
-                student_probs,
-                self.idx_to_name,
-                self.student_idx_to_name,
-            )
+            top_idx = int(np.argmax(probs))
+            name = self.idx_to_name[top_idx]
+            confidence = float(probs[top_idx])
             if not name:
                 return
             display_name = name[:1].upper() + name[1:]

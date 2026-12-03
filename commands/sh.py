@@ -37,9 +37,9 @@ log = logging.getLogger("ShinyHunt")
 # ---------------------------------------------------------------------------
 
 def load_valid_pokemon():
-    """Return a cached, case-insensitive Pokémon whitelist from both class files."""
+    """Return a cached, case-insensitive Pokémon whitelist from class.json."""
     pokemon_set = load_class_pokemon_names()
-    log.info("Loaded %d Pokémon names from class.json and thanksgiving_class.json", len(pokemon_set))
+    log.info("Loaded %d Pokémon names from class.json", len(pokemon_set))
     return pokemon_set
 
 

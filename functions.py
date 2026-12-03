@@ -595,7 +595,7 @@ def resolve_alias(name: str) -> str:
     return ALIAS_MAPPING.get(cleaned, cleaned)
 
 
-CLASS_JSON_PATHS = ("class.json", "thanksgiving_class.json")
+CLASS_JSON_PATHS = ("class.json",)
 
 
 def load_class_pokemon_names() -> set[str]:
