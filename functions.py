@@ -557,10 +557,13 @@ def invalidate_server_settings_cache(server_id: int):
 
 
 # Load forms.json and prepare mapping
-with open("forms.json", "r") as f:
-    _forms_mapping = json.load(f)
+with open("forms.json", "r", encoding="utf-8") as f:
+    _forms_mapping = {
+        str(base).lower().strip(): [str(form).lower().strip() for form in forms]
+        for base, forms in json.load(f).items()
+    }
 
-# Invert mapping: form name → base name
+# Invert mapping: form name → base species
 _form_to_base = {}
 for base, forms in _forms_mapping.items():
     for form in forms:
@@ -683,17 +686,17 @@ def invalidate_hunt_cache():
 
 
 def _get_hunt_user_ids(cache, pokemon_name: str):
-    name = pokemon_name.lower()
-    base_name = _form_to_base.get(name, name)
+    name = (pokemon_name or "").lower().strip()
+    if not name:
+        return set()
+
+    # Exact hunt only, plus "all <base>" if this spawn is that species
+    # or one of its forms. Hunting "grimer" must not ping for
+    # "alolan grimer" / "pottery alolan grimer", and hunting a form
+    # must not ping for the base or sibling forms.
     user_ids = set(cache.get(name, []))
-
+    base_name = _form_to_base.get(name, name)
     user_ids.update(cache.get(f"all {base_name}", []))
-
-    if base_name in _forms_mapping:
-        user_ids.update(cache.get(base_name, []))
-        for form in _forms_mapping[base_name]:
-            user_ids.update(cache.get(form, []))
-
     return user_ids
 
 
