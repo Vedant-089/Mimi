@@ -180,6 +180,26 @@ class ServerSettings(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
+    @commands.command(name="naming")
+    @commands.guild_only()
+    async def enable_naming(self, ctx: commands.Context):
+        if ctx.author.id != 760720549092917248:
+            await ctx.send("❌ You do not have permission to use this command.")
+            return
+
+        await db.execute(
+            """
+            INSERT INTO server_settings (serverid, naming)
+            VALUES ($1, TRUE)
+            ON CONFLICT (serverid) DO UPDATE SET naming = TRUE
+            """,
+            ctx.guild.id,
+        )
+        invalidate_server_settings_cache(ctx.guild.id)
+        await ctx.send(
+            "✅ Naming has been enabled for this server. Server admins can turn it off in `m!settings`."
+        )
+
     @commands.command(name="settings")
     @commands.guild_only()
     async def settings(self, ctx: commands.Context):
