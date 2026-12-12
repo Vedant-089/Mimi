@@ -431,6 +431,62 @@ class ServerGroupCommands(commands.Cog):
         listed = "\n\n".join(format_guild_line(self.bot, sid) for sid in unique_ids)
         await ctx.send(f"✅ Created group **{row['group_name']}**.\n{listed}")
 
+    @group.command(name="delete", aliases=["d"])
+    @commands.guild_only()
+    async def delete(self, ctx: commands.Context, *, name: str = ""):
+        group_name = (name or "").strip().strip('"')
+        if not group_name:
+            await ctx.send("❌ Use: `m!g delete <name>`")
+            return
+
+        row = await db.fetchrow(
+            """
+            SELECT group_id, group_name, server_ids
+            FROM server_groups
+            WHERE lower(group_name) = lower($1)
+            """,
+            group_name,
+        )
+        if row is None:
+            await ctx.send(f"❌ No group named **{group_name}**.")
+            return
+
+        server_ids = list(row["server_ids"] or [])
+        if ctx.guild.id not in server_ids:
+            await ctx.send("❌ This server is not in that group.")
+            return
+
+        missing_user = []
+        missing_perms = []
+        for server_id in server_ids:
+            guild = self.bot.get_guild(server_id)
+            if guild is None:
+                continue
+            member = await fetch_guild_member(guild, ctx.author.id)
+            if member is None:
+                missing_user.append(f"{guild.name} (`{server_id}`)")
+                continue
+            if not has_allowed_support_role(member):
+                missing_perms.append(f"{guild.name} (`{server_id}`)")
+
+        if missing_user:
+            await ctx.send(
+                "❌ You must be in every server in the group: " + ", ".join(missing_user)
+            )
+            return
+        if missing_perms:
+            await ctx.send(
+                "❌ You need administrator permissions or an allowed role in: "
+                + ", ".join(missing_perms)
+            )
+            return
+
+        await db.execute(
+            "DELETE FROM server_groups WHERE group_id = $1",
+            row["group_id"],
+        )
+        await ctx.send(f"🗑️ Deleted group **{row['group_name']}**.")
+
     @group.command(name="reserves", aliases=["r"])
     @commands.guild_only()
     async def sync_reserves(self, ctx: commands.Context):
