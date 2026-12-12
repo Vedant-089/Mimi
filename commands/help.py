@@ -82,7 +82,10 @@ HELP_PAGES_DATA = [
             "• `m!group` (`m!g`) - Lists groups this server is in. Use Info for member servers and Active to pick the one group used here.\n"
             "• `m!group create <name> id1, id2` - Creates a group of up to 5 servers. You need admin or an allowed role in every listed server, and Mimi must be in all of them.\n"
             "• `m!group delete <name>` (`m!g delete`) - Deletes that group. You need admin or an allowed role in every server in it.\n"
-            "• `m!group reserves` (`m!g r`) - Copies this server's reserves onto the other servers in the active group."
+            "• `m!group reserves` (`m!g r`) - Copies this server's reserves onto the other servers in the active group.\n"
+            "• `m!restrict` - Lists channels where Mimi will not name spawns (Admins/allowed roles).\n"
+            "• `m!restrict #channel` / `m!restrict <channelid>` - Stops naming in those channels.\n"
+            "• `m!restrict remove #channel` / `m!restrict remove <channelid>` - Allows naming there again."
         ),
     },
 ]

@@ -304,6 +304,9 @@ _tp_qp_cache_last_updated = 0
 _tp_qp_cache_lock = asyncio.Lock()
 _server_settings_cache = {}
 _server_settings_cache_lock = asyncio.Lock()
+_restricted_channels_cache = defaultdict(set)
+_restricted_channels_loaded = False
+_restricted_channels_lock = asyncio.Lock()
 PING_TABLES_SQL = [
     """
     CREATE TABLE IF NOT EXISTS collection_pings (
@@ -399,6 +402,13 @@ PING_TABLES_SQL = [
     CREATE TABLE IF NOT EXISTS server_group_active (
         serverid BIGINT PRIMARY KEY,
         group_id INTEGER NOT NULL REFERENCES server_groups(group_id) ON DELETE CASCADE
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS restricted_channels (
+        serverid BIGINT NOT NULL,
+        channelid BIGINT NOT NULL,
+        PRIMARY KEY (serverid, channelid)
     );
     """,
 ]
@@ -576,6 +586,42 @@ async def refresh_server_settings_cache(db_instance):
 
 def invalidate_server_settings_cache(server_id: int):
     _server_settings_cache.pop(server_id, None)
+
+
+async def refresh_restricted_channels_cache(db_instance):
+    global _restricted_channels_cache, _restricted_channels_loaded
+    async with _restricted_channels_lock:
+        try:
+            rows = await db_instance.fetch(
+                "SELECT serverid, channelid FROM restricted_channels"
+            )
+            temp = defaultdict(set)
+            for row in rows:
+                temp[row["serverid"]].add(int(row["channelid"]))
+            _restricted_channels_cache = temp
+            _restricted_channels_loaded = True
+        except Exception as e:
+            print("❌ Restricted Channels Cache Refresh Error:", e)
+
+
+def is_channel_restricted(server_id: int, channel_id: int) -> bool:
+    return int(channel_id) in _restricted_channels_cache.get(int(server_id), ())
+
+
+def get_restricted_channel_ids(server_id: int) -> list[int]:
+    return sorted(_restricted_channels_cache.get(int(server_id), set()))
+
+
+def add_restricted_channels_to_cache(server_id: int, channel_ids):
+    channels = _restricted_channels_cache[int(server_id)]
+    for channel_id in channel_ids:
+        channels.add(int(channel_id))
+
+
+def remove_restricted_channels_from_cache(server_id: int, channel_ids):
+    channels = _restricted_channels_cache[int(server_id)]
+    for channel_id in channel_ids:
+        channels.discard(int(channel_id))
 
 
 # Load forms.json and prepare mapping
@@ -1249,6 +1295,7 @@ async def warm_ping_caches(db_instance, server_ids=None):
         refresh_tp_qp_cache(db_instance),
         refresh_server_settings_cache(db_instance),
         warm_perk_cache(db_instance),
+        refresh_restricted_channels_cache(db_instance),
     )
 
 # ------------------------

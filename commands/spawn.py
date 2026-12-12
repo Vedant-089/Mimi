@@ -31,6 +31,7 @@ from functions import (
     update_and_check_incense,
     parse_incense_footer,
     warm_ping_caches,
+    is_channel_restricted,
 )
 
 POKETWO_BOT_ID = 716390085896962058
@@ -619,6 +620,9 @@ class SpawnPredictor(commands.Cog):
         shiny_hunt_prio = spawn_settings["shiny_hunt_prio"]
         copy_support = spawn_settings["copy_support"]
         if not naming_enabled:
+            return
+
+        if is_channel_restricted(message.guild.id, message.channel.id):
             return
 
         if not self.is_recognition_enabled():
