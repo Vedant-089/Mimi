@@ -902,9 +902,9 @@ class SpawnPredictor(commands.Cog):
                     if name.casefold() in {"nidoranm", "nidoranf"}
                     else name
                 )
-                reply_lines.append(
-                    f"Copy-Command: `@Pokétwo#8236 c {copy_name}`"
-                )
+                copy_command = f"@Pokétwo#8236 c {copy_name}"
+                reply_lines.append(f"Copy-Command: `{copy_command}`")
+                reply_lines.append(f"```{copy_command}```")
 
             if reply_lines:
                 send_start = time.perf_counter()
