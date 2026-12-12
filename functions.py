@@ -387,6 +387,20 @@ PING_TABLES_SQL = [
         PRIMARY KEY (serverid, category_key)
     );
     """,
+    """
+    CREATE TABLE IF NOT EXISTS server_groups (
+        group_id SERIAL PRIMARY KEY,
+        group_name TEXT NOT NULL,
+        server_ids BIGINT[] NOT NULL,
+        created_by BIGINT NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS server_group_active (
+        serverid BIGINT PRIMARY KEY,
+        group_id INTEGER NOT NULL REFERENCES server_groups(group_id) ON DELETE CASCADE
+    );
+    """,
 ]
 
 
@@ -459,6 +473,14 @@ async def ensure_ping_tables(db_instance):
     )
     await db_instance.execute(
         "ALTER TABLE server_settings ADD COLUMN IF NOT EXISTS allow_settings BOOLEAN NOT NULL DEFAULT FALSE;"
+    )
+    await db_instance.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS server_groups_name_lower_idx "
+        "ON server_groups (lower(group_name));"
+    )
+    await db_instance.execute(
+        "CREATE INDEX IF NOT EXISTS server_groups_server_ids_idx "
+        "ON server_groups USING GIN (server_ids);"
     )
 
 

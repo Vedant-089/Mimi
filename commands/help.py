@@ -78,7 +78,10 @@ HELP_PAGES_DATA = [
             "• `m!incenses` - Displays active tracked incense channels in the server.\n"
             "• `m!roles` - Creates standard type, region, and perk roles (Admin Only).\n"
             "• `m!naming` - Enables naming for this server (authorized bot admin only; server admins can turn it off in settings).\n"
-            "• `m!settings` - Opens the server settings panel. Admins can toggle naming, spawn pings, starboard channels, and Allowed role permissions."
+            "• `m!settings` - Opens the server settings panel. Admins can toggle naming, spawn pings, starboard channels, and Allowed role permissions.\n"
+            "• `m!group` (`m!g`) - Lists groups this server is in. Use Info for member servers and Active to pick the one group used here.\n"
+            "• `m!group create <name> id1, id2` - Creates a group of up to 5 servers. You need admin or an allowed role in every listed server, and Mimi must be in all of them.\n"
+            "• `m!group reserves` (`m!g r`) - Copies this server's reserves onto the other servers in the active group."
         ),
     },
 ]
