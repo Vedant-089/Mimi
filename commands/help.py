@@ -85,7 +85,8 @@ HELP_PAGES_DATA = [
             "• `m!group reserves` (`m!g r`) - Copies this server's reserves onto the other servers in the active group.\n"
             "• `m!restrict` - Lists channels where Mimi will not name spawns (Admins/allowed roles).\n"
             "• `m!restrict #channel` / `m!restrict <channelid>` - Stops naming in those channels.\n"
-            "• `m!restrict remove #channel` / `m!restrict remove <channelid>` - Allows naming there again."
+            "• `m!restrict remove #channel` / `m!restrict remove <channelid>` - Allows naming there again.\n"
+            "• `m!math` (`m!calc`, `m!cal`) - Evaluates `+ - * /` (`x` is multiply). `k` = ×1000, `m` = ×1000000, e.g. `m!math 1.5k/1m`."
         ),
     },
 ]
