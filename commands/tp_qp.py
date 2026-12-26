@@ -387,8 +387,8 @@ def parse_quest_pings(message: discord.Message):
     return found_types, found_regions, type_requirements, region_requirements
 
 
-def parse_event_quests(message: discord.Message) -> tuple[list[dict], list[str]]:
-    """Parse catchable quests and Showdown tasks from a replied-to event message."""
+def parse_event_quests(message: discord.Message) -> list[dict]:
+    """Parse type, region, and unknown-gender quests from a replied-to message."""
     text_parts = []
     for source_message in [message, *(getattr(message, "message_snapshots", None) or [])]:
         if getattr(source_message, "content", None):
@@ -405,7 +405,6 @@ def parse_event_quests(message: discord.Message) -> tuple[list[dict], list[str]]
     type_patterns = _quest_name_pattern(ALL_TYPES, "type")
     region_patterns = _quest_name_pattern(ALL_REGIONS, "region")
     quests = []
-    non_catch = []
     task_number = 0
     for raw_line in normalized_text.splitlines():
         line = re.sub(r"\s+", " ", raw_line).strip(" -*")
@@ -423,6 +422,11 @@ def parse_event_quests(message: discord.Message) -> tuple[list[dict], list[str]]
         if not re.match(r"(?:catch|release|evolve)\b", description):
             continue
         task_number += 1
+        remaining = max(0, int(progress.group(2)) - int(progress.group(1)))
+        line_types = [name for name, pattern in type_patterns if pattern.search(line)]
+        line_regions = [name for name, pattern in region_patterns if pattern.search(line)]
+        if not description.startswith("catch"):
+            continue
         if re.search(r"\b(?:male|female)\s+gender\b", description):
             continue
         if is_showdown:
@@ -430,21 +434,6 @@ def parse_event_quests(message: discord.Message) -> tuple[list[dict], list[str]]
         elif code is None:
             code = f"event-{task_number}"
 
-        remaining = max(0, int(progress.group(2)) - int(progress.group(1)))
-        line_types = [name for name, pattern in type_patterns if pattern.search(line)]
-        line_regions = [name for name, pattern in region_patterns if pattern.search(line)]
-        if "catch" not in description.casefold():
-            non_catch.append(description)
-            if is_showdown:
-                kind = description.split(maxsplit=1)[0]
-                quests.append({
-                    "code": code,
-                    "description": description,
-                    "kind": kind,
-                    "name": kind,
-                    "remaining": remaining,
-                })
-            continue
         if re.search(r"\bunknown\s+gender\b", description, re.IGNORECASE):
             quests.append({
                 "code": code,
@@ -463,15 +452,36 @@ def parse_event_quests(message: discord.Message) -> tuple[list[dict], list[str]]
                     "name": name,
                     "remaining": remaining,
                 })
-        if is_showdown and not line_types and not line_regions:
-            quests.append({
-                "code": code,
-                "description": description,
-                "kind": "catch",
-                "name": "any",
-                "remaining": remaining,
-            })
-    return quests, non_catch
+    return quests
+
+
+def _format_started_event_quests(state: dict) -> str:
+    started_quests = list(state.get("active", []))
+    started_codes = {quest.get("code") for quest in started_quests}
+    for quest in state.get("quests", []):
+        if (
+            quest.get("kind") == "unknown_gender"
+            and quest.get("code") not in started_codes
+        ):
+            started_quests.append(quest)
+            started_codes.add(quest.get("code"))
+
+    if not started_quests:
+        return "✅ No eligible quests have progress remaining, so no pings were started."
+
+    started_lines = "\n".join(
+        f"• **{quest['code'].upper()}** — {quest['description'].capitalize()}"
+        for quest in started_quests
+    )
+    response = f"✅ Started pings for:\n{started_lines}"
+    queued_count = sum(
+        quest.get("code") not in started_codes
+        for quest in state.get("quests", [])
+        if quest.get("kind") != "unknown_gender"
+    )
+    if queued_count > 0:
+        response += f"\nQueued {queued_count} other quest ping(s)."
+    return response
 
 
 def remove_completed_quests(state: dict, quest_code: str) -> bool:
@@ -764,12 +774,8 @@ class QuestSettingsView(discord.ui.View):
 
     def build_embed(self) -> discord.Embed:
         amount = self.settings.get("max_active", 1)
-        non_catch = self.settings.get("non_catch", "before")
         embed = discord.Embed(title="Event Quest Settings", color=discord.Color.purple())
-        embed.description = (
-            f"**No. of Quest Pings at once** `{'All' if amount == 0 else amount}`\n"
-            f"**Non-Catch Quests to be completed** `{non_catch.capitalize()}`"
-        )
+        embed.description = f"**No. of Quest Pings at once** `{'All' if amount == 0 else amount}`"
         embed.set_footer(text="These settings are used when you reply to a quest embed with m!ev.")
         return embed
 
@@ -782,18 +788,6 @@ class QuestSettingsView(discord.ui.View):
         await interaction.response.send_modal(
             QuestNumberModal(self.cog, self.server_id, self.user_id)
         )
-
-    @discord.ui.button(label="Change Non-Catch Order", style=discord.ButtonStyle.secondary)
-    async def change_non_catch(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if interaction.user.id != self.user_id:
-            return await interaction.response.send_message(
-                "❌ You cannot use this menu!", ephemeral=True
-            )
-        self.settings["non_catch"] = (
-            "after" if self.settings.get("non_catch", "before") == "before" else "before"
-        )
-        await self.cog._save_quest_settings(self.server_id, self.user_id, self.settings)
-        await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
 class TypeRegionPings(commands.Cog):
     def __init__(self, bot):
@@ -954,23 +948,12 @@ class TypeRegionPings(commands.Cog):
         except discord.HTTPException:
             return await ctx.send("❌ I could not read the replied-to message.")
 
-        quests, non_catch = parse_event_quests(replied_message)
+        quests = parse_event_quests(replied_message)
         settings = await self._load_quest_settings(ctx.guild.id, ctx.author.id)
-        is_showdown = any(
-            quest.get("code", "").startswith("showdown-") for quest in quests
-        )
-        if (
-            not is_showdown
-            and settings.get("non_catch", "before") == "before"
-            and non_catch
-        ):
-            return await ctx.send(
-                "Complete your Non-Catchable Quests\n\n"
-                + "\n".join(f"• {description}" for description in non_catch)
-                + "\n\nThen use `m!ev` again to start."
-            )
         if not quests:
-            return await ctx.send("❌ I could not find any catchable type or region quests in that message.")
+            return await ctx.send(
+                "❌ I could not find any type, region, or unknown-gender catch quests in that message."
+            )
 
         previous_state = await self._load_quest_state(ctx.guild.id, ctx.author.id)
         current_pings = await db.fetchrow(
@@ -1028,24 +1011,7 @@ class TypeRegionPings(commands.Cog):
                 sorted(UNKNOWN_GENDER_POKEMON),
             )
         active = await self._sync_active_quest_pings(ctx.guild.id, ctx.author.id)
-        active_names = len(active.get("active", []))
-        if is_showdown:
-            response = f"✅ Stored {len(state['quests'])} event tasks and queued the next task."
-        else:
-            response = (
-                f"✅ Stored {len(state['quests'])} catch quests and started "
-                f"{active_names} quest ping(s)."
-            )
-        if (
-            not is_showdown
-            and settings.get("non_catch", "before") == "after"
-            and non_catch
-        ):
-            response += (
-                "\n\nComplete your Non-Catchable Quests\n\n"
-                + "\n".join(f"• {description}" for description in non_catch)
-            )
-        await ctx.send(response)
+        await ctx.send(_format_started_event_quests(active))
 
     async def _clear_event_pings(self, ctx):
         async with _quest_user_lock(ctx.guild.id, ctx.author.id):
@@ -1123,8 +1089,6 @@ class TypeRegionPings(commands.Cog):
             max_active = 1
         return {
             "max_active": max_active,
-            "non_catch": settings.get("non_catch", "before")
-            if settings.get("non_catch") in {"before", "after"} else "before",
         }
 
     async def _save_quest_settings(self, server_id: int, user_id: int, settings: dict):

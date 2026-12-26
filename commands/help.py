@@ -58,7 +58,7 @@ HELP_PAGES_DATA = [
         "description": (
             "• `m!tp` - Opens the interactive Type Pings embed with one button per type. Use `m!tp <types>` to add types or `m!tp remove <types>` to remove them.\n"
             "• `m!rp` (`m!qp`) - Opens the interactive Region Pings embed with one button per region. Use `m!qp <regions>` to add regions or `m!qp remove <regions>` to remove them.\n"
-            "• `m!event` (`m!ev`) - Reply to a Pokétwo Quests embed to store its catchable type/region quests and start pings. Use `m!ev` with no reply to set how many quests stay active. Use `m!ev clear` to restore your previous pings."
+            "• `m!event` (`m!ev`) - Reply to a Pokétwo Quests embed to start pings for its type, region, and unknown-gender catch quests. Mimi lists the quests whose pings it started. Use `m!ev` with no reply to set how many quests stay active. Use `m!ev clear` to restore your previous pings."
         ),
     },
     {

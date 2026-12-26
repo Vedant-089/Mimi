@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 from commands.tp_qp import (
     UNKNOWN_GENDER_POKEMON,
+    _format_started_event_quests,
     build_ping_payload,
     get_pokemons_for_regions,
     get_pokemons_for_types,
@@ -128,8 +129,8 @@ def test_ping_payload_resolves_canonical_keys():
     assert '"regions": ["galar"]' in region_payload
 
 
-def test_parse_event_quests_separates_catchable_and_non_catch_quests():
-    quests, non_catch = parse_event_quests(make_message(QUEST_DESCRIPTION))
+def test_parse_event_quests_only_keeps_type_region_and_unknown_gender():
+    quests = parse_event_quests(make_message(QUEST_DESCRIPTION))
 
     assert {
         (quest["code"], quest["kind"], quest["name"], quest["remaining"])
@@ -153,12 +154,10 @@ def test_parse_event_quests_separates_catchable_and_non_catch_quests():
         ("c5", "region", "kalos", 18),
         ("e5", "region", "unova", 16),
     }
-    assert "evolve 14 pokémon" in non_catch
-    assert "release 19 pokémon" in non_catch
 
 
 def test_parse_event_quests_includes_unknown_gender_quest():
-    quests, _ = parse_event_quests(
+    quests = parse_event_quests(
         make_message("E4. Catch 15 Unknown gender pokémon (9/15)")
     )
 
@@ -172,8 +171,8 @@ def test_parse_event_quests_includes_unknown_gender_quest():
     assert UNKNOWN_GENDER_POKEMON
 
 
-def test_parse_showdown_tasks_without_bingo_codes():
-    quests, non_catch = parse_event_quests(make_message(
+def test_parse_showdown_ignores_unsupported_quest_types():
+    quests = parse_event_quests(make_message(
         """📋 Showdown Tasks (0/6)
 Each task gives 15 ❄️ Snowballs and a 🎁 Santa Present.
 ❄️ Release 13 pokémon (0/13)
@@ -190,18 +189,14 @@ Each task gives 15 ❄️ Snowballs and a 🎁 Santa Present.
         (quest["code"], quest["kind"], quest["name"], quest["remaining"])
         for quest in quests
     } == {
-        ("showdown-1", "release", "release", 13),
         ("showdown-2", "type", "flying", 11),
         ("showdown-3", "type", "ghost", 8),
-        ("showdown-4", "catch", "any", 39),
-        ("showdown-5", "evolve", "evolve", 9),
         ("showdown-8", "unknown_gender", "unknown gender", 6),
     }
-    assert non_catch == ["release 13 pokémon", "evolve 9 pokémon"]
 
 
 def test_parse_showdown_type_and_region_quests():
-    quests, _ = parse_event_quests(make_message(
+    quests = parse_event_quests(make_message(
         """📋 Showdown Tasks (0/2)
 ❄️ Catch 5 Flying-type pokémon (0/5)
 ❄️ Catch 3 pokémon from the Galar region (0/3)"""
@@ -214,6 +209,45 @@ def test_parse_showdown_type_and_region_quests():
         ("type", "flying", 5),
         ("region", "galar", 3),
     }
+
+
+def test_event_quest_status_lists_started_quests_and_queued_count():
+    response = _format_started_event_quests({
+        "active": [
+            {
+                "code": "b1",
+                "description": "catch 18 flying-type pokémon",
+                "kind": "type",
+                "name": "flying",
+            }
+        ],
+        "quests": [
+            {
+                "code": "b1",
+                "description": "catch 18 flying-type pokémon",
+                "kind": "type",
+                "name": "flying",
+            },
+            {
+                "code": "d2",
+                "description": "catch 13 unknown gender pokémon",
+                "kind": "unknown_gender",
+                "name": "unknown gender",
+            },
+            {
+                "code": "d3",
+                "description": "catch 17 pokémon from the hoenn region",
+                "kind": "region",
+                "name": "hoenn",
+            },
+        ],
+    })
+
+    assert "B1" in response
+    assert "Catch 18 flying-type pokémon" in response
+    assert "D2" in response
+    assert "Catch 13 unknown gender pokémon" in response
+    assert "Queued 1 other quest ping(s)." in response
 
 
 def test_event_completion_reply_removes_matching_task():
