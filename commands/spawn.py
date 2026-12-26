@@ -12,7 +12,6 @@ import asyncio
 import copy
 import functools
 import concurrent.futures
-import logging
 import queue
 import re
 import socket
@@ -36,10 +35,6 @@ from functions import (
 )
 
 POKETWO_BOT_ID = 716390085896962058
-P2_PERMISSION_PAUSE_GUILD_ID = 1322103302888095837
-P2_PERMISSION_UPDATE_INTERVAL = 0.5
-P2_PERMISSION_RETRY_DELAY = 60
-LOGGER = logging.getLogger(__name__)
 # Cap in-flight spawn HTTP so command replies can cut in. Discord's global
 # bucket is still ~50 req/s, so 400 names take the same wall time; we just
 # do not enqueue all 400 POSTs ahead of m!ev / other commands.
@@ -230,9 +225,6 @@ class SpawnPredictor(commands.Cog):
         self._type_channel_data = None
         self._type_channel_write_task = None
         self._spawn_log_count = 0
-        self._p2_permission_update_lock = asyncio.Lock()
-        self._p2_last_permission_update = 0.0
-        self._p2_permission_retry_after = {}
 
         # One InferenceSession is not safe/useful for concurrent run().
         # On a 32-vCPU host, keep a pool of single-thread sessions so
@@ -620,9 +612,6 @@ class SpawnPredictor(commands.Cog):
         if message.guild is None:
             return
 
-        if message.guild.id == P2_PERMISSION_PAUSE_GUILD_ID:
-            await self._pause_p2_in_channel(message)
-
         spawn_settings = await get_server_spawn_settings(
             message.guild.id,
             db,
@@ -954,57 +943,6 @@ class SpawnPredictor(commands.Cog):
     async def _send_spawn_reply(self, channel, content: str):
         async with self._spawn_send_semaphore:
             await channel.send(content)
-
-    async def _pause_p2_in_channel(self, message: discord.Message) -> None:
-        channel = message.channel
-        if isinstance(channel, discord.Thread):
-            channel = channel.parent
-        if not isinstance(channel, discord.TextChannel):
-            return
-
-        key = f"{message.guild.id}:{channel.id}"
-        async with self._p2_permission_update_lock:
-            if self._p2_permission_retry_after.get(key, 0) > time.monotonic():
-                return
-
-            current_permission = channel.overwrites_for(message.author).send_messages
-            if current_permission is False:
-                return
-            delay = (
-                self._p2_last_permission_update
-                + P2_PERMISSION_UPDATE_INTERVAL
-                - time.monotonic()
-            )
-            if delay > 0:
-                await asyncio.sleep(delay)
-
-            try:
-                await channel.set_permissions(
-                    message.author,
-                    send_messages=False,
-                    reason="Pause Pokétwo spawns until manually resumed",
-                )
-            except discord.Forbidden:
-                self._p2_permission_retry_after[key] = (
-                    time.monotonic() + P2_PERMISSION_RETRY_DELAY
-                )
-                LOGGER.warning(
-                    "Missing permission to pause Pokétwo in channel. "
-                    "guild_id=%s channel_id=%s",
-                    message.guild.id,
-                    channel.id,
-                )
-            except discord.HTTPException:
-                self._p2_permission_retry_after[key] = (
-                    time.monotonic() + P2_PERMISSION_RETRY_DELAY
-                )
-                LOGGER.exception(
-                    "Failed to pause Pokétwo in channel. guild_id=%s channel_id=%s",
-                    message.guild.id,
-                    channel.id,
-                )
-            finally:
-                self._p2_last_permission_update = time.monotonic()
 
     def _guild_role_mention(self, guild, role_name: str):
         if guild is None:
