@@ -243,10 +243,8 @@ def test_event_quest_status_lists_started_quests_and_queued_count():
         ],
     })
 
-    assert "B1" in response
-    assert "Catch 18 flying-type pokémon" in response
-    assert "D2" in response
-    assert "Catch 13 unknown gender pokémon" in response
+    assert "• ***Catch 18 flying-type pokémon***" in response
+    assert "• ***Catch 13 unknown gender pokémon***" in response
     assert "Queued 1 other quest ping(s)." in response
 
 

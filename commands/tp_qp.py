@@ -470,7 +470,7 @@ def _format_started_event_quests(state: dict) -> str:
         return "✅ No eligible quests have progress remaining, so no pings were started."
 
     started_lines = "\n".join(
-        f"• **{quest['code'].upper()}** — {quest['description'].capitalize()}"
+        f"• ***{quest['description'].capitalize()}***"
         for quest in started_quests
     )
     response = f"✅ Started pings for:\n{started_lines}"
