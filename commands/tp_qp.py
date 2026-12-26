@@ -388,7 +388,7 @@ def parse_quest_pings(message: discord.Message):
 
 
 def parse_event_quests(message: discord.Message) -> tuple[list[dict], list[str]]:
-    """Return catchable type/region quests and descriptions of other quests."""
+    """Parse catchable quests and Showdown tasks from a replied-to event message."""
     text_parts = []
     for source_message in [message, *(getattr(message, "message_snapshots", None) or [])]:
         if getattr(source_message, "content", None):
@@ -400,24 +400,50 @@ def parse_event_quests(message: discord.Message) -> tuple[list[dict], list[str]]
                 component.to_dict() if hasattr(component, "to_dict") else vars(component)
             ))
 
+    normalized_text = _normalize_quest_text("\n".join(text_parts))
+    is_showdown = "showdown tasks" in normalized_text
     type_patterns = _quest_name_pattern(ALL_TYPES, "type")
     region_patterns = _quest_name_pattern(ALL_REGIONS, "region")
     quests = []
     non_catch = []
-    for raw_line in _normalize_quest_text("\n".join(text_parts)).splitlines():
+    task_number = 0
+    for raw_line in normalized_text.splitlines():
         line = re.sub(r"\s+", " ", raw_line).strip(" -*")
         progress = re.search(r"\((\d+)\s*/\s*(\d+)\)", line)
         if not progress:
             continue
+
         code_match = re.match(r"([a-z]\d+)\.\s*(.+?)\s*\(\d+\s*/\s*\d+\)", line)
-        if not code_match:
+        if code_match:
+            code, description = code_match.groups()
+        else:
+            code = None
+            description = line[:progress.start()].strip()
+        description = re.sub(r"^[^\w]+", "", description).strip()
+        if not re.match(r"(?:catch|release|evolve)\b", description):
             continue
-        code, description = code_match.groups()
+        task_number += 1
+        if re.search(r"\b(?:male|female)\s+gender\b", description):
+            continue
+        if is_showdown:
+            code = f"showdown-{task_number}"
+        elif code is None:
+            code = f"event-{task_number}"
+
         remaining = max(0, int(progress.group(2)) - int(progress.group(1)))
         line_types = [name for name, pattern in type_patterns if pattern.search(line)]
         line_regions = [name for name, pattern in region_patterns if pattern.search(line)]
         if "catch" not in description.casefold():
             non_catch.append(description)
+            if is_showdown:
+                kind = description.split(maxsplit=1)[0]
+                quests.append({
+                    "code": code,
+                    "description": description,
+                    "kind": kind,
+                    "name": kind,
+                    "remaining": remaining,
+                })
             continue
         if re.search(r"\bunknown\s+gender\b", description, re.IGNORECASE):
             quests.append({
@@ -437,6 +463,14 @@ def parse_event_quests(message: discord.Message) -> tuple[list[dict], list[str]]
                     "name": name,
                     "remaining": remaining,
                 })
+        if is_showdown and not line_types and not line_regions:
+            quests.append({
+                "code": code,
+                "description": description,
+                "kind": "catch",
+                "name": "any",
+                "remaining": remaining,
+            })
     return quests, non_catch
 
 
@@ -446,6 +480,36 @@ def remove_completed_quests(state: dict, quest_code: str) -> bool:
     remaining_quests = [
         quest for quest in quests
         if quest.get("code", "").casefold() != quest_code.casefold()
+    ]
+    if len(remaining_quests) == len(quests):
+        return False
+    state["quests"] = remaining_quests
+    return True
+
+
+def parse_completed_event_task(text: str) -> str | None:
+    match = re.search(
+        r"\byou completed (?:the\s+)?task\s+\*\*(.+?)\*\*\s+and received\b",
+        text,
+        re.IGNORECASE | re.DOTALL,
+    )
+    return match.group(1).strip() if match else None
+
+
+def remove_completed_event_task(state: dict, task_name: str) -> bool:
+    normalized_name = re.sub(r"^[^\w]+", "", _normalize_quest_text(task_name)).strip()
+    if not normalized_name:
+        return False
+
+    quests = state.get("quests", [])
+    remaining_quests = [
+        quest
+        for quest in quests
+        if re.sub(
+            r"^[^\w]+",
+            "",
+            _normalize_quest_text(quest.get("description", "")),
+        ).strip() != normalized_name
     ]
     if len(remaining_quests) == len(quests):
         return False
@@ -892,7 +956,14 @@ class TypeRegionPings(commands.Cog):
 
         quests, non_catch = parse_event_quests(replied_message)
         settings = await self._load_quest_settings(ctx.guild.id, ctx.author.id)
-        if settings.get("non_catch", "before") == "before" and non_catch:
+        is_showdown = any(
+            quest.get("code", "").startswith("showdown-") for quest in quests
+        )
+        if (
+            not is_showdown
+            and settings.get("non_catch", "before") == "before"
+            and non_catch
+        ):
             return await ctx.send(
                 "Complete your Non-Catchable Quests\n\n"
                 + "\n".join(f"• {description}" for description in non_catch)
@@ -958,8 +1029,18 @@ class TypeRegionPings(commands.Cog):
             )
         active = await self._sync_active_quest_pings(ctx.guild.id, ctx.author.id)
         active_names = len(active.get("active", []))
-        response = f"✅ Stored {len(state['quests'])} catch quests and started {active_names} quest ping(s)."
-        if settings.get("non_catch", "before") == "after" and non_catch:
+        if is_showdown:
+            response = f"✅ Stored {len(state['quests'])} event tasks and queued the next task."
+        else:
+            response = (
+                f"✅ Stored {len(state['quests'])} catch quests and started "
+                f"{active_names} quest ping(s)."
+            )
+        if (
+            not is_showdown
+            and settings.get("non_catch", "before") == "after"
+            and non_catch
+        ):
             response += (
                 "\n\nComplete your Non-Catchable Quests\n\n"
                 + "\n".join(f"• {description}" for description in non_catch)
@@ -1170,12 +1251,17 @@ class TypeRegionPings(commands.Cog):
             completion_text,
             re.IGNORECASE,
         )
-        if not match:
+        completed_task = parse_completed_event_task(completion_text)
+        if not match and not completed_task:
             return
-        code = match.group(1).casefold()
         async with _quest_user_lock(guild.id, user.id):
             state = await self._load_quest_state(guild.id, user.id)
-            if not remove_completed_quests(state, code):
+            removed = (
+                remove_completed_event_task(state, completed_task)
+                if completed_task
+                else remove_completed_quests(state, match.group(1).casefold())
+            )
+            if not removed:
                 return
             await self._save_quest_state(guild.id, user.id, state)
         await self._sync_active_quest_pings(guild.id, user.id)

@@ -5,9 +5,11 @@ from commands.tp_qp import (
     build_ping_payload,
     get_pokemons_for_regions,
     get_pokemons_for_types,
+    parse_completed_event_task,
     parse_event_quests,
     parse_quest_pings,
     remove_completed_quests,
+    remove_completed_event_task,
 )
 
 
@@ -168,6 +170,81 @@ def test_parse_event_quests_includes_unknown_gender_quest():
         "remaining": 6,
     }]
     assert UNKNOWN_GENDER_POKEMON
+
+
+def test_parse_showdown_tasks_without_bingo_codes():
+    quests, non_catch = parse_event_quests(make_message(
+        """📋 Showdown Tasks (0/6)
+Each task gives 15 ❄️ Snowballs and a 🎁 Santa Present.
+❄️ Release 13 pokémon (0/13)
+❄️ Catch 11 Flying-type pokémon (0/11)
+❄️ Catch 8 Ghost-type pokémon (0/8)
+❄️ Catch 39 pokémon (0/39)
+❄️ Evolve 9 pokémon (0/9)
+❄️ Catch 18 Male gender pokémon (0/18)
+❄️ Catch 12 Female gender pokémon (0/12)
+❄️ Catch 7 Unknown gender pokémon (1/7)"""
+    ))
+
+    assert {
+        (quest["code"], quest["kind"], quest["name"], quest["remaining"])
+        for quest in quests
+    } == {
+        ("showdown-1", "release", "release", 13),
+        ("showdown-2", "type", "flying", 11),
+        ("showdown-3", "type", "ghost", 8),
+        ("showdown-4", "catch", "any", 39),
+        ("showdown-5", "evolve", "evolve", 9),
+        ("showdown-8", "unknown_gender", "unknown gender", 6),
+    }
+    assert non_catch == ["release 13 pokémon", "evolve 9 pokémon"]
+
+
+def test_parse_showdown_type_and_region_quests():
+    quests, _ = parse_event_quests(make_message(
+        """📋 Showdown Tasks (0/2)
+❄️ Catch 5 Flying-type pokémon (0/5)
+❄️ Catch 3 pokémon from the Galar region (0/3)"""
+    ))
+
+    assert {
+        (quest["kind"], quest["name"], quest["remaining"])
+        for quest in quests
+    } == {
+        ("type", "flying", 5),
+        ("region", "galar", 3),
+    }
+
+
+def test_event_completion_reply_removes_matching_task():
+    completion = (
+        "You completed task **Catch 11 Flying-type pokémon** and received "
+        "**15** ❄️ Snowballs and a Santa Present!"
+    )
+    task_name = parse_completed_event_task(completion)
+    state = {
+        "quests": [
+            {
+                "code": "showdown-2",
+                "description": "catch 11 flying-type pokémon",
+                "kind": "type",
+                "name": "flying",
+                "remaining": 11,
+            },
+            {
+                "code": "showdown-3",
+                "description": "catch 8 ghost-type pokémon",
+                "kind": "type",
+                "name": "ghost",
+                "remaining": 8,
+            },
+        ]
+    }
+
+    assert task_name == "Catch 11 Flying-type pokémon"
+    assert remove_completed_event_task(state, task_name)
+    assert [quest["code"] for quest in state["quests"]] == ["showdown-3"]
+    assert not remove_completed_event_task(state, task_name)
 
 
 def test_remove_completed_quest_removes_queued_inactive_quests():
