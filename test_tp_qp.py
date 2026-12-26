@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from commands.tp_qp import (
     UNKNOWN_GENDER_POKEMON,
     _format_started_event_quests,
+    _select_active_event_quests,
     build_ping_payload,
     get_pokemons_for_regions,
     get_pokemons_for_types,
@@ -211,7 +212,7 @@ def test_parse_showdown_type_and_region_quests():
     }
 
 
-def test_event_quest_status_lists_started_quests_and_queued_count():
+def test_event_quest_status_shows_only_started_quests():
     response = _format_started_event_quests({
         "active": [
             {
@@ -244,8 +245,25 @@ def test_event_quest_status_lists_started_quests_and_queued_count():
     })
 
     assert "• ***Catch 18 flying-type pokémon***" in response
-    assert "• ***Catch 13 unknown gender pokémon***" in response
-    assert "Queued 1 other quest ping(s)." in response
+    assert "Catch 13 unknown gender pokémon" not in response
+    assert "Queued 2 other quest ping(s)." in response
+
+
+def test_active_event_quest_limit_applies_to_mixed_quest_kinds():
+    quests = [
+        {"code": "t1", "kind": "type", "name": "flying", "remaining": 2},
+        {"code": "r1", "kind": "region", "name": "galar", "remaining": 3},
+        {
+            "code": "g1",
+            "kind": "unknown_gender",
+            "name": "unknown gender",
+            "remaining": 4,
+        },
+    ]
+
+    assert _select_active_event_quests(quests, 1) == quests[:1]
+    assert _select_active_event_quests(quests, 2) == quests[:2]
+    assert _select_active_event_quests(quests, 0) == quests
 
 
 def test_event_completion_reply_removes_matching_task():

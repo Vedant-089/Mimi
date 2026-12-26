@@ -455,16 +455,14 @@ def parse_event_quests(message: discord.Message) -> list[dict]:
     return quests
 
 
+def _select_active_event_quests(quests: list[dict], max_active: int) -> list[dict]:
+    pending = [quest for quest in quests if quest.get("remaining", 0) > 0]
+    return pending if max_active == 0 else pending[:max_active]
+
+
 def _format_started_event_quests(state: dict) -> str:
     started_quests = list(state.get("active", []))
     started_codes = {quest.get("code") for quest in started_quests}
-    for quest in state.get("quests", []):
-        if (
-            quest.get("kind") == "unknown_gender"
-            and quest.get("code") not in started_codes
-        ):
-            started_quests.append(quest)
-            started_codes.add(quest.get("code"))
 
     if not started_quests:
         return "✅ No eligible quests have progress remaining, so no pings were started."
@@ -477,7 +475,6 @@ def _format_started_event_quests(state: dict) -> str:
     queued_count = sum(
         quest.get("code") not in started_codes
         for quest in state.get("quests", [])
-        if quest.get("kind") != "unknown_gender"
     )
     if queued_count > 0:
         response += f"\nQueued {queued_count} other quest ping(s)."
@@ -967,49 +964,17 @@ class TypeRegionPings(commands.Cog):
         base_regions = parse_user_enabled_keys(
             current_pings["region_pings"] if current_pings else None, "regions"
         )
-        unknown_gender_added = []
-        if any(quest["kind"] == "unknown_gender" for quest in quests):
-            existing_collection = {
-                row["pokemon_name"]
-                for row in await db.fetch(
-                    """
-                    SELECT pokemon_name FROM collection_pings
-                    WHERE serverid = $1 AND userid = $2 AND pokemon_name = ANY($3::text[])
-                    """,
-                    ctx.guild.id,
-                    ctx.author.id,
-                    sorted(UNKNOWN_GENDER_POKEMON),
-                )
-            }
-            unknown_gender_added = sorted(UNKNOWN_GENDER_POKEMON - existing_collection)
         state = {
             "quests": [quest for quest in quests if quest["remaining"] > 0],
             "active": [],
             "_synced_active": previous_state.get("_synced_active", []),
             "_base_types": sorted(base_types),
             "_base_regions": sorted(base_regions),
-            "unknown_gender_collection_added": unknown_gender_added,
+            "unknown_gender_collection_added": previous_state.get(
+                "unknown_gender_collection_added", []
+            ),
         }
         await self._save_quest_state(ctx.guild.id, ctx.author.id, state)
-        unknown_gender_quest = any(
-            quest["kind"] == "unknown_gender" for quest in state["quests"]
-        )
-        if unknown_gender_quest:
-            await db.execute(
-                """
-                INSERT INTO collection_pings (serverid, userid, pokemon_name)
-                SELECT $1, $2, UNNEST($3::text[])
-                ON CONFLICT (serverid, userid, pokemon_name) DO NOTHING
-                """,
-                ctx.guild.id,
-                ctx.author.id,
-                sorted(UNKNOWN_GENDER_POKEMON),
-            )
-            await apply_collection_cache_names(
-                ctx.guild.id,
-                ctx.author.id,
-                sorted(UNKNOWN_GENDER_POKEMON),
-            )
         active = await self._sync_active_quest_pings(ctx.guild.id, ctx.author.id)
         await ctx.send(_format_started_event_quests(active))
 
@@ -1144,9 +1109,12 @@ class TypeRegionPings(commands.Cog):
         async with _quest_user_lock(server_id, user_id):
             state = await self._load_quest_state(server_id, user_id)
             settings = await self._load_quest_settings(server_id, user_id)
-            pending = [quest for quest in state.get("quests", []) if quest.get("remaining", 0) > 0]
+            pending = [
+                quest for quest in state.get("quests", [])
+                if quest.get("remaining", 0) > 0
+            ]
             max_active = settings["max_active"]
-            active = pending if max_active == 0 else pending[:max_active]
+            active = _select_active_event_quests(pending, max_active)
             state["quests"] = pending
             state["active"] = active
 
@@ -1168,6 +1136,64 @@ class TypeRegionPings(commands.Cog):
                 elif quest["kind"] == "region":
                     region_names.add(quest["name"])
             state["_synced_active"] = deepcopy(active)
+            active_unknown_gender = any(
+                quest["kind"] == "unknown_gender" for quest in active
+            )
+            managed_collection = set(
+                state.get("unknown_gender_collection_added", [])
+            )
+            if active_unknown_gender:
+                existing_collection = {
+                    row["pokemon_name"]
+                    for row in await db.fetch(
+                        """
+                        SELECT pokemon_name FROM collection_pings
+                        WHERE serverid = $1 AND userid = $2
+                          AND pokemon_name = ANY($3::text[])
+                        """,
+                        server_id,
+                        user_id,
+                        sorted(UNKNOWN_GENDER_POKEMON),
+                    )
+                }
+                collection_to_add = sorted(
+                    UNKNOWN_GENDER_POKEMON - existing_collection
+                )
+                if collection_to_add:
+                    await db.execute(
+                        """
+                        INSERT INTO collection_pings (serverid, userid, pokemon_name)
+                        SELECT $1, $2, UNNEST($3::text[])
+                        ON CONFLICT (serverid, userid, pokemon_name) DO NOTHING
+                        """,
+                        server_id,
+                        user_id,
+                        collection_to_add,
+                    )
+                    await apply_collection_cache_names(
+                        server_id, user_id, collection_to_add
+                    )
+                    managed_collection.update(collection_to_add)
+            elif managed_collection:
+                collection_to_remove = sorted(managed_collection)
+                await db.execute(
+                    """
+                    DELETE FROM collection_pings
+                    WHERE serverid = $1 AND userid = $2
+                      AND pokemon_name = ANY($3::text[])
+                    """,
+                    server_id,
+                    user_id,
+                    collection_to_remove,
+                )
+                await apply_collection_cache_names(
+                    server_id,
+                    user_id,
+                    collection_to_remove,
+                    remove=True,
+                )
+                managed_collection.clear()
+            state["unknown_gender_collection_added"] = sorted(managed_collection)
             await self._save_quest_state(server_id, user_id, state)
             type_payload, region_payload = await asyncio.to_thread(
                 _build_type_region_payloads,
@@ -1228,7 +1254,22 @@ class TypeRegionPings(commands.Cog):
             if not removed:
                 return
             await self._save_quest_state(guild.id, user.id, state)
-        await self._sync_active_quest_pings(guild.id, user.id)
+        state = await self._sync_active_quest_pings(guild.id, user.id)
+        if not state.get("quests"):
+            try:
+                await user.send("✅ No quests remaining!")
+            except discord.Forbidden:
+                LOGGER.warning(
+                    "Could not DM user about completed event quests. guild_id=%s user_id=%s",
+                    guild.id,
+                    user.id,
+                )
+            except discord.HTTPException:
+                LOGGER.exception(
+                    "Failed to DM user about completed event quests. guild_id=%s user_id=%s",
+                    guild.id,
+                    user.id,
+                )
 
 
 async def setup(bot):
